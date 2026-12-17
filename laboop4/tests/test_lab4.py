@@ -12,6 +12,7 @@ from shop.discounts import Cashback, PercentageDiscount
 from shop.facade import ShopFacade
 from shop.file_validator import FileValidationError, FileValidator
 from shop.handlers import CommandChain, InvalidCommandArguments
+from shop.logging_proxy import CsvFormatter, JsonFormatter, LogRecord, LoggingProxy
 from shop.manager import OrderManager
 from shop.mediator import ShopMediator
 from shop.memento import ShopMemento
@@ -19,6 +20,7 @@ from shop.orders import OrderStatus
 from shop.save_format import compute_checksum, split_save_text
 from shop.serialization import memento_to_dict
 from shop.shop_loader import ShopLoader
+from shop.shop_saver import ShopSaver
 from shop.shop_system import ShopSystem
 from shop.warehouse import Warehouse
 
@@ -375,6 +377,70 @@ class Lab4Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.system.load_shop(broken)
         self.assertEqual(self.system.create_memento(), before)
+
+    def test_save_and_load_operation_log_has_one_record_per_call(self):
+        self.add_phone()
+        before = len(self.system.operation_log)
+        self.system.save_shop(self.path)
+        save_records = self.system.operation_log[before:]
+        self.assertEqual(len(save_records), 1)
+        self.assertEqual(len(self.system.operation_log), before + 1)
+        self.assertEqual(sum(r.source == "SAVE" for r in save_records), 1)
+
+        restored = ShopSystem.default()
+        restored.load_shop(self.path)
+        load_records = restored.operation_log
+        self.assertEqual(len(load_records), 1)
+        self.assertEqual(sum(r.source == "LOAD" for r in load_records), 1)
+
+        # Вложенные прокси не должны дублировать одно логическое событие.
+        records = []
+        inner = LoggingProxy(ShopSaver(), "SAVE", records.append)
+        outer = LoggingProxy(inner, "SAVE", records.append)
+        outer.save(restored, self.path)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].source, "SAVE")
+
+    def test_json_and_csv_formatters_escape_special_characters(self):
+        record = LogRecord(
+            source='src;"\\',
+            operation="save",
+            outcome="ok",
+            message='a;b\n"c"',
+        )
+        payload = json.loads(JsonFormatter().format(record))
+        self.assertEqual(payload["source"], record.source)
+        self.assertEqual(payload["message"], 'a;b\n"c"')
+
+        csv_line = CsvFormatter().format(record)
+        fields = csv_line.split(";")
+        self.assertEqual(len(fields), 4)
+        self.assertNotIn("\n", csv_line)
+        self.assertNotIn("\r", csv_line)
+        self.assertEqual(fields[3], 'a b "c"')
+
+    def test_product_order_warehouse_string_representations_and_logging(self):
+        product = self.add_phone()
+        warehouse = self.system.warehouses["main"]
+        order = self.system.create_order(
+            "Иван", ((product.product_id, Quantity(1)),), "courier"
+        )
+        self.assertIn(product.name, str(product))
+        self.assertIn(str(product.price), str(product))
+        self.assertIn(order.order_id, str(order))
+        self.assertIn(order.status.value, str(order))
+        self.assertIn("main", str(warehouse))
+        self.assertIn(str(len(warehouse)), str(warehouse))
+
+        class Target:
+            def echo(self, value):
+                return value
+
+        records = []
+        proxy = LoggingProxy(Target(), "CHECK", records.append)
+        for value in (product, order, warehouse):
+            proxy.echo(value)
+            self.assertIn(str(value), records[-1].message)
 
 
 if __name__ == "__main__":

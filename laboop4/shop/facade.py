@@ -62,7 +62,10 @@ class ShopFacade:
         event_sink: Callable[[DeliveryEvent], None] | None = None,
         log_sink: Callable[[LogRecord], None] | None = None,
     ) -> ShopFacade:
-        warehouses = {"main": Warehouse(20), "reserve": Warehouse(20)}
+        warehouses = {
+            "main": Warehouse(20, "main"),
+            "reserve": Warehouse(20, "reserve"),
+        }
         deliveries = default_delivery_strategies()
         discounts: dict[str, DiscountStrategy] = {
             "sale10": PercentageDiscount(10),

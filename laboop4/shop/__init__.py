@@ -5,7 +5,7 @@ from .commands import Command
 from .facade import ShopFacade
 from .file_validator import FileValidationError, FileValidator
 from .handlers import CommandChain, InvalidCommandArguments, UnknownCommandError
-from .logging_proxy import LogRecord, LoggingProxy
+from .logging_proxy import CsvFormatter, JsonFormatter, LogRecord, LoggingProxy
 from .manager import OrderManager
 from .mediator import ShopMediator
 from .memento import (
@@ -36,6 +36,7 @@ __all__ = [
     "Command",
     "CommandChain",
     "CalculationData",
+    "CsvFormatter",
     "DeliveryData",
     "DiscountData",
     "DuplicateProductError",
@@ -43,6 +44,7 @@ __all__ = [
     "FileValidator",
     "InsufficientStockError",
     "InvalidCommandArguments",
+    "JsonFormatter",
     "LogRecord",
     "LoggingProxy",
     "Order",

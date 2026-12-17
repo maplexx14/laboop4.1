@@ -142,6 +142,12 @@ class Product(ABC):
     def clone(self) -> Product:
         return deepcopy(self)
 
+    def __str__(self) -> str:
+        return (
+            f"{self.kind} {self.product_id}: {self.name}, {self.price}, "
+            f"остаток {self.quantity.units} шт."
+        )
+
 
 class Electronics(Product):
     @property

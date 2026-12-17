@@ -23,12 +23,15 @@ class ActiveReservationError(ValueError):
 
 
 class Warehouse:
-    def __init__(self, capacity: int):
+    def __init__(self, capacity: int, name: str = "основной"):
         if type(capacity) is not int:
             raise TypeError("Лимит должен быть целым числом")
         if capacity < 0:
             raise ValueError("Лимит должен быть неотрицательным")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Название склада должно быть непустой строкой")
         self._capacity = capacity
+        self._name = name.strip()
         self._products: dict[str, Product] = {}
         self._reserved: dict[str, int] = {}
 
@@ -36,11 +39,25 @@ class Warehouse:
     def capacity(self) -> int:
         return self._capacity
 
+    @property
+    def name(self) -> str:
+        return self._name
+
     def __len__(self) -> int:
         return len(self._products)
 
     def __iter__(self) -> Iterator[Product]:
         return iter(self._products.values())
+
+    def __str__(self) -> str:
+        items = ", ".join(
+            f"{product.name} ({product.quantity.units} шт.)"
+            for product in self._products.values()
+        )
+        contents = items if items else "пусто"
+        return (
+            f"Склад {self.name} ({len(self)}/{self.capacity}): {contents}"
+        )
 
     def add(self, product: Product):
         if not isinstance(product, Product):
@@ -73,7 +90,7 @@ class Warehouse:
         return self._products.pop(product_id)
 
     def clone(self) -> Warehouse:
-        new_warehouse = Warehouse(self.capacity)
+        new_warehouse = Warehouse(self.capacity, self._name)
         for product in self:
             new_warehouse.add(product)
             new_warehouse._reserved[product.product_id] = self._reserved.get(

@@ -243,7 +243,10 @@ def _restore_warehouses(memento: ShopMemento) -> tuple[dict[str, Warehouse], dic
     if missing_warehouses:
         raise ValueError(f"Неизвестные склады в остатках: {sorted(missing_warehouses)}")
 
-    warehouses = {name: Warehouse(capacity) for name, capacity in capacities.items()}
+    warehouses = {
+        name: Warehouse(capacity, name)
+        for name, capacity in capacities.items()
+    }
     products_by_id: dict[str, ProductData] = {}
     for data in memento.products_data:
         if data.id in products_by_id:
