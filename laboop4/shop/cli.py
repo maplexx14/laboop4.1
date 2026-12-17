@@ -4,13 +4,15 @@ from __future__ import annotations
 import sys
 
 from .facade import ShopFacade
+from .formatters import TextFormatter
 from .handlers import (
     CommandChain,
     CommandSyntaxError,
     InvalidCommandArguments,
     UnknownCommandError,
 )
-from .shop_system import ShopSystem
+from .loggers import ConsoleLogger
+from .logging_proxy import LoggingProxy
 
 
 def execute_line(raw: str, facade: ShopFacade, chain: CommandChain) -> str | None:
@@ -21,10 +23,12 @@ def execute_line(raw: str, facade: ShopFacade, chain: CommandChain) -> str | Non
 
 
 def repl(facade: ShopFacade | None = None, chain: CommandChain | None = None) -> None:
-    facade = facade or ShopSystem.default()
+    if facade is None:
+        logger = LoggingProxy(ConsoleLogger(TextFormatter()), TextFormatter())
+        facade = ShopFacade.default(logger=logger)
     chain = chain or CommandChain()
     interactive = sys.stdin.isatty()
-    print("Магазин и склад — лабораторная №4 (снимки и сохранение). Введите help.")
+    print("Магазин и склад — лабораторная №4 (полиморфизм и логирование). Введите help.")
     while True:
         try:
             raw = input("shop> " if interactive else "")
@@ -43,7 +47,8 @@ def repl(facade: ShopFacade | None = None, chain: CommandChain | None = None) ->
         else:
             if result is None:
                 break
-            print(result)
+            if result:
+                print(result)
 
 
 def main() -> None:

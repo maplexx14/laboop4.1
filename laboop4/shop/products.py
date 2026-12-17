@@ -24,17 +24,6 @@ def _new_product_id(prefix: str) -> str:
     return f"{prefix}{suffix:04x}"
 
 
-def reserve_existing_product_id(product_id: str) -> None:
-    """Учитывает восстановленный ID, чтобы генератор не выдал его повторно."""
-    if not isinstance(product_id, str) or len(product_id) != 5:
-        return
-    suffix = product_id[1:]
-    if not product_id[0].isalpha() or any(symbol not in "0123456789abcdefABCDEF"
-                                         for symbol in suffix):
-        return
-    _used_suffixes.setdefault(product_id[0], set()).add(int(suffix, 16))
-
-
 class Category(Enum):
     ELECTRONICS = "Электроника"
     CLOTHING = "Одежда"

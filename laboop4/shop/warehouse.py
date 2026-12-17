@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 from .attributes import Price, Quantity
+from .log_event import LogEvent
+from .loggers import ILogger
 from .products import Product
 
 
@@ -23,7 +25,12 @@ class ActiveReservationError(ValueError):
 
 
 class Warehouse:
-    def __init__(self, capacity: int, name: str = "основной"):
+    def __init__(
+        self,
+        capacity: int,
+        name: str = "основной",
+        logger: ILogger | None = None,
+    ):
         if type(capacity) is not int:
             raise TypeError("Лимит должен быть целым числом")
         if capacity < 0:
@@ -34,6 +41,7 @@ class Warehouse:
         self._name = name.strip()
         self._products: dict[str, Product] = {}
         self._reserved: dict[str, int] = {}
+        self._logger = logger
 
     @property
     def capacity(self) -> int:
@@ -42,6 +50,19 @@ class Warehouse:
     @property
     def name(self) -> str:
         return self._name
+
+    @property
+    def logger(self) -> ILogger | None:
+        return self._logger
+
+    def set_logger(self, logger: ILogger | None) -> None:
+        self._logger = logger
+
+    def _log(self, message: str) -> None:
+        if self._logger is not None:
+            self._logger.log(
+                LogEvent(level="INFO", source="WAREHOUSE", message=message)
+            )
 
     def __len__(self) -> int:
         return len(self._products)
@@ -55,30 +76,20 @@ class Warehouse:
             for product in self._products.values()
         )
         contents = items if items else "пусто"
-        return (
-            f"Склад {self.name} ({len(self)}/{self.capacity}): {contents}"
-        )
+        return f"Склад {self.name} ({len(self)}/{self.capacity}): {contents}"
 
     def add(self, product: Product):
         if not isinstance(product, Product):
             raise TypeError("На склад можно добавить только товар")
         product_id = product.product_id
         self._check_add(product_id)
-        self._products[product_id] = product.clone()
+        stored = product.clone()
+        self._products[product_id] = stored
         self._reserved[product_id] = 0
+        self._log(f"{self}: received {stored}, stock={stored.quantity.units}")
 
-    def restore_product(self, product: Product, reserved_units: int = 0) -> None:
-        """Добавляет товар с сохранённым ID и резервом при загрузке снимка."""
-        if not isinstance(product, Product):
-            raise TypeError("На склад можно добавить только товар")
-        if type(reserved_units) is not int or reserved_units < 0:
-            raise ValueError("Резерв должен быть неотрицательным целым")
-        if reserved_units > product.quantity.units:
-            raise ValueError("Резерв не может превышать остаток товара")
-        product_id = product.product_id
-        self._check_add(product_id)
-        self._products[product_id] = product.clone()
-        self._reserved[product_id] = reserved_units
+    def add_product(self, product: Product):
+        self.add(product)
 
     def find(self, product_id: str) -> Product | None:
         return self._products.get(product_id)
@@ -87,12 +98,17 @@ class Warehouse:
         self._require_product(product_id)
         self._require_free(product_id, "удалить")
         self._reserved.pop(product_id, None)
-        return self._products.pop(product_id)
+        product = self._products.pop(product_id)
+        self._log(f"{self}: removed {product}")
+        return product
+
+    def remove_product(self, product_id: str) -> Product:
+        return self.remove(product_id)
 
     def clone(self) -> Warehouse:
-        new_warehouse = Warehouse(self.capacity, self._name)
+        new_warehouse = Warehouse(self.capacity, self._name, logger=self._logger)
         for product in self:
-            new_warehouse.add(product)
+            new_warehouse._products[product.product_id] = product.clone()
             new_warehouse._reserved[product.product_id] = self._reserved.get(
                 product.product_id, 0
             )
@@ -110,6 +126,10 @@ class Warehouse:
         destination._reserved[product_id] = 0
         self._reserved.pop(product_id, None)
         del self._products[product_id]
+        self._log(f"{self}: moved {product} to {destination}")
+
+    def move_product(self, product_id: str, destination: Warehouse):
+        self.transfer_product(product_id, destination)
 
     def available_quantity(self, product_id: str) -> Quantity:
         product = self._require_product(product_id)
@@ -131,6 +151,8 @@ class Warehouse:
                 f"а требуется {quantity.units}"
             )
         self._reserved[product_id] = self._reserved.get(product_id, 0) + quantity.units
+        product = self._products[product_id]
+        self._log(f"{self}: reserved {quantity.units} of {product}")
 
     def release(self, product_id: str, quantity: Quantity):
         if not isinstance(quantity, Quantity):
@@ -144,6 +166,8 @@ class Warehouse:
                 f"зарезервировано {reserved}"
             )
         self._reserved[product_id] = reserved - quantity.units
+        product = self._products[product_id]
+        self._log(f"{self}: released {quantity.units} of {product}")
 
     def commit_reservation(self, product_id: str, quantity: Quantity):
         """Списывает физический остаток и снимает ровно тот же резерв."""
@@ -162,6 +186,7 @@ class Warehouse:
             )
         product.adjust_quantity(-quantity.units)
         self._reserved[product_id] = reserved - quantity.units
+        self._log(f"{self}: shipped {quantity.units} of {product}")
 
     def change_price(self, product_id: str, price: Price):
         product = self._require_product(product_id)
@@ -183,6 +208,9 @@ class Warehouse:
                 f"зарезервировано {reserved}"
             )
         product.adjust_quantity(delta)
+        self._log(
+            f"{self}: stock of {product} changed to {product.quantity.units}"
+        )
 
     def _require_product(self, product_id: str) -> Product:
         product = self._products.get(product_id)

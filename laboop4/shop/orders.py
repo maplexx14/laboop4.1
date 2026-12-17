@@ -1,4 +1,4 @@
-"""Заказ, снимки строк и Observer статусов."""
+"""Заказ, неизменяемые строки и Observer статусов."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -103,49 +103,6 @@ class Order:
     def total_weight(self) -> Weight:
         return Weight(sum(line.total_weight.grams for line in self._lines))
 
-    @classmethod
-    def from_state(
-        cls,
-        *,
-        order_id: str,
-        client_id: str,
-        region: str,
-        status: OrderStatus,
-        lines: tuple[OrderLine, ...],
-        discounts: tuple[DiscountStrategy, ...],
-        delivery: Delivery | None,
-        payment: Calculation | None,
-        reservation_active: bool,
-        created_at: str,
-    ) -> Order:
-        """Восстанавливает заказ из проверенных данных, не запуская Observer."""
-        if not isinstance(order_id, str) or not order_id.strip():
-            raise ValueError("ID заказа должен быть непустой строкой")
-        if not isinstance(status, OrderStatus):
-            raise TypeError("Нужен OrderStatus")
-        if not isinstance(lines, tuple) or not all(isinstance(line, OrderLine) for line in lines):
-            raise TypeError("Строки заказа должны быть tuple OrderLine")
-        if not isinstance(discounts, tuple) or not all(
-            isinstance(discount, DiscountStrategy) for discount in discounts
-        ):
-            raise TypeError("Акции заказа должны быть tuple DiscountStrategy")
-        if delivery is not None and not isinstance(delivery, Delivery):
-            raise TypeError("Доставка должна реализовывать Delivery")
-        if payment is not None and not isinstance(payment, Calculation):
-            raise TypeError("Оплата должна быть Calculation")
-        if type(reservation_active) is not bool:
-            raise TypeError("Признак резерва должен быть bool")
-
-        order = cls(client_id, region, created_at=created_at)
-        order._order_id = order_id
-        order._status = status
-        order._lines = list(lines)
-        order._discounts = list(discounts)
-        order._delivery = delivery
-        order._payment = payment
-        order._reservation_active = reservation_active
-        return order
-
     def _require_pending(self):
         if self.status != OrderStatus.PENDING:
             raise ValueError("Изменять можно только неоплаченный заказ")
@@ -205,7 +162,6 @@ class Order:
             raise ValueError("Выберите доставку")
         calculation = Calculation(Price(sum(line.total_price.kopecks for line in self._lines)),
                                   self._delivery.get_cost(self))
-        # Ценовые акции идут в порядке добавления; cashback всегда после них.
         ordered = [d for d in self._discounts if not isinstance(d, Cashback)]
         ordered += [d for d in self._discounts if isinstance(d, Cashback)]
         for discount in ordered:
@@ -246,7 +202,6 @@ class Order:
             try:
                 observer(event)
             except Exception as error:
-                # Ошибка внешнего подписчика не прерывает остальные уведомления.
                 self._observer_errors.append(error)
 
     def pay(self) -> None: self.set_status(OrderStatus.PAID)
@@ -254,5 +209,6 @@ class Order:
 
     def __str__(self) -> str:
         total = f", оплачено {self.payment.total}" if self.payment else ""
-        return (f"Заказ {self.order_id}, клиент {self.client_id}: {self.status.value}, "
-                f"строк {len(self.lines)}, масса {self.total_weight}{total}")
+        return (f"Заказ {self.order_id}, клиент {self.client_id}: "
+                f"статус {self.status.name}, строк {len(self.lines)}, "
+                f"масса {self.total_weight}{total}")

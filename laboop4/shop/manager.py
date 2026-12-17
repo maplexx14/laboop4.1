@@ -1,7 +1,9 @@
-"""Менеджер подписывается на заказы и ведёт платёжный журнал."""
+"""Менеджер заказов, платёжного журнала и логирования изменений."""
 from dataclasses import dataclass
 
 from .attributes import Price
+from .log_event import LogEvent
+from .loggers import ILogger
 from .orders import Order, OrderEvent, OrderStatus, nonempty_text
 
 
@@ -15,7 +17,11 @@ class Statistics:
 
 
 class OrderManager:
-    def __init__(self, max_active_per_client: int = 5):
+    def __init__(
+        self,
+        max_active_per_client: int = 5,
+        logger: ILogger | None = None,
+    ):
         if type(max_active_per_client) is not int:
             raise TypeError("Лимит должен быть целым")
         if max_active_per_client <= 0:
@@ -24,6 +30,20 @@ class OrderManager:
         self._orders: dict[str, Order] = {}
         self._payments: dict[str, tuple[str, int, int]] = {}
         self._refunds: set[str] = set()
+        self._logger = logger
+
+    @property
+    def logger(self) -> ILogger | None:
+        return self._logger
+
+    def set_logger(self, logger: ILogger | None) -> None:
+        self._logger = logger
+
+    def _log(self, message: str, level: str = "INFO") -> None:
+        if self._logger is not None:
+            self._logger.log(
+                LogEvent(level=level, source="ORDER", message=message)
+            )
 
     def active_count(self, client_id: str) -> int:
         return sum(o.client_id == client_id and o.status not in
@@ -52,6 +72,21 @@ class OrderManager:
         if self.active_count(order.client_id) >= self._limit:
             raise ValueError(f"Лимит активных заказов клиента: {self._limit}")
         self._orders[order.order_id] = order
+        self._log(f"{order} created")
+
+    def change_status(self, order_id: str, status: OrderStatus) -> Order:
+        order = self.find(order_id)
+        if order is None:
+            raise KeyError(f"Заказ с ID {order_id!r} не найден")
+        order.set_status(status)
+        return order
+
+    def cancel_order(self, order_id: str) -> Order:
+        order = self.find(order_id)
+        if order is None:
+            raise KeyError(f"Заказ с ID {order_id!r} не найден")
+        order.cancel()
+        return order
 
     def find(self, order_id: str) -> Order | None:
         return self._orders.get(order_id)
@@ -71,36 +106,20 @@ class OrderManager:
             raise ValueError("Лимит должен быть положительным")
         self._limit = max_active_per_client
 
-    def restore_state(
-        self,
-        orders: tuple[Order, ...],
-        payments: dict[str, tuple[str, int, int]],
-        refunds: set[str],
-        max_active_per_client: int,
-    ) -> None:
-        """Полностью заменяет заказы и заново подписывает менеджер на каждый заказ."""
-        self.set_limit(max_active_per_client)
-        restored_orders: dict[str, Order] = {}
-        for order in orders:
-            if not isinstance(order, Order):
-                raise TypeError("Восстанавливать можно только Order")
-            if order.order_id in restored_orders:
-                raise ValueError(f"Дублирующийся заказ {order.order_id!r}")
-            order.subscribe(self._on_change)
-            restored_orders[order.order_id] = order
-        if not all(isinstance(key, str) and isinstance(value, tuple) and len(value) == 3
-                   for key, value in payments.items()):
-            raise ValueError("Повреждён журнал оплат")
-        self._orders = restored_orders
-        self._payments = dict(payments)
-        self._refunds = set(refunds)
-
     def _on_change(self, event: OrderEvent) -> None:
         if event.new_status == OrderStatus.PAID and event.payment is not None:
             self._payments.setdefault(event.order_id, (event.client_id,
                 event.payment.total.kopecks, event.payment.cashback.kopecks))
         if event.new_status == OrderStatus.CANCELLED and event.order_id in self._payments:
             self._refunds.add(event.order_id)
+        order = self._orders.get(event.order_id)
+        label = str(order) if order is not None else f"Заказ {event.order_id}"
+        if event.new_status == OrderStatus.CANCELLED:
+            self._log(f"{label} cancelled")
+        else:
+            self._log(
+                f"{label}: status {event.old_status.name} -> {event.new_status.name}"
+            )
 
     def bonus_balance(self, client_id: str) -> Price:
         return Price(sum(bonus for key, (client, _, bonus) in self._payments.items()

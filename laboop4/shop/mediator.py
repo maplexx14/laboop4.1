@@ -8,6 +8,8 @@ from .attributes import Quantity
 from .delivery import Delivery, DeliveryEvent, DeliveryProxy, DeliveryUnavailableError
 from .discounts import DiscountStrategy
 from .manager import OrderManager
+from .log_event import LogEvent
+from .loggers import ILogger
 from .orders import Order, OrderStatus
 from .warehouse import InsufficientStockError, Warehouse
 
@@ -27,6 +29,7 @@ class ShopMediator:
         default_delivery_type: str | None = None,
         region: str = "Санкт-Петербург",
         vat_rate: int = 20,
+        logger: ILogger | None = None,
     ):
         if not warehouses:
             raise ValueError("Нужен хотя бы один склад")
@@ -62,6 +65,9 @@ class ShopMediator:
         self._vat_rate = vat_rate
         self._delivery_events: list[DeliveryEvent] = []
         self._delivery_event_sink = delivery_event_sink
+        self._logger: ILogger | None = None
+        if logger is not None:
+            self.set_logger(logger)
 
     @property
     def warehouses(self) -> dict[str, Warehouse]:
@@ -110,6 +116,16 @@ class ShopMediator:
     @property
     def delivery_events(self) -> tuple[DeliveryEvent, ...]:
         return tuple(self._delivery_events)
+
+    @property
+    def logger(self) -> ILogger | None:
+        return self._logger
+
+    def set_logger(self, logger: ILogger | None) -> None:
+        self._logger = logger
+        self._manager.set_logger(logger)
+        for warehouse in self._warehouses.values():
+            warehouse.set_logger(logger)
 
     def find_product_location(self, product_id: str) -> tuple[str, Warehouse] | None:
         for name, warehouse in self._warehouses.items():
@@ -305,3 +321,11 @@ class ShopMediator:
         self._delivery_events.append(event)
         if self._delivery_event_sink is not None:
             self._delivery_event_sink(event)
+        if self._logger is not None and event.outcome == "refusal":
+            self._logger.log(
+                LogEvent(
+                    level="ERROR",
+                    source="ERROR",
+                    message=str(event),
+                )
+            )

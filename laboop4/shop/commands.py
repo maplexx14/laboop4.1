@@ -12,6 +12,8 @@ if TYPE_CHECKING:
 
 
 class Command(ABC):
+    is_user_action: bool = True
+
     @abstractmethod
     def execute(self) -> str:
         """Выполняет действие через прикладной вход и возвращает текст результата."""
@@ -146,6 +148,14 @@ class ShowProductsCommand(Command):
 
 
 @dataclass(frozen=True)
+class ShowWarehouseCommand(Command):
+    facade: ShopFacade
+
+    def execute(self) -> str:
+        return self.facade.show_warehouse()
+
+
+@dataclass(frozen=True)
 class ShowOrdersCommand(Command):
     facade: ShopFacade
 
@@ -170,27 +180,36 @@ class ShowSettingsCommand(Command):
 
 
 @dataclass(frozen=True)
-class SaveShopCommand(Command):
+class StatusCommand(Command):
     facade: ShopFacade
-    filename: str
 
     def execute(self) -> str:
-        self.facade.save_shop(self.filename)
-        return f"Состояние магазина сохранено в {self.filename!r}."
+        return f"{self.facade.format_orders()}\n{self.facade.format_statistics()}"
 
 
 @dataclass(frozen=True)
-class LoadShopCommand(Command):
+class SetLoggerCommand(Command):
     facade: ShopFacade
-    filename: str
+    logger_type: str
+    filename: str | None = None
+    is_user_action: bool = False
 
     def execute(self) -> str:
-        memento = self.facade.load_shop(self.filename)
-        return (
-            f"Состояние загружено из {self.filename!r}: товаров {len(memento.products_data)}, "
-            f"позиций склада {len(memento.warehouse_stock)}, заказов {len(memento.orders_data)}, "
-            f"акций {len(memento.active_discounts)}."
-        )
+        self.facade.set_logger(self.logger_type, self.filename)
+        if self.logger_type.lower() == "file":
+            return f"Логгер переключён на файл {self.filename!r}."
+        return f"Логгер переключён на {self.logger_type}."
+
+
+@dataclass(frozen=True)
+class SetFormatCommand(Command):
+    facade: ShopFacade
+    formatter_type: str
+    is_user_action: bool = False
+
+    def execute(self) -> str:
+        self.facade.set_format(self.formatter_type)
+        return f"Формат журнала переключён на {self.formatter_type}."
 
 
 @dataclass(frozen=True)
@@ -206,6 +225,7 @@ class ActivateDiscountCommand(Command):
 @dataclass(frozen=True)
 class HelpCommand(Command):
     facade: ShopFacade
+    is_user_action: bool = False
 
     def execute(self) -> str:
         return self.facade.help_text

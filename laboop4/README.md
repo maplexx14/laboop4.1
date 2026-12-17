@@ -1,14 +1,14 @@
 # Магазин и склад — лабораторная работа №4
 
-**Тема:** сериализация состояния программы.  
-**Паттерн:** «Снимок» (Memento).  
+**Тема:** полиморфизм и подсистема логирования интернет-магазина.
+**Паттерны:** «Адаптер» (`TextFormatter`, `JsonFormatter`, `CsvFormatter`) и
+«Прокси» (`LoggingProxy`).
 **Язык:** Python 3.10+ (проверено на Python 3.11.6), только стандартная библиотека.
 
-Работа развивает проект лабораторных №1–3 в отдельной папке `laboop4`. Прежняя
-модель не заменена: используются те же `Product`/`ProductSpec`, `Price`,
-`Quantity`, `Weight`, `Warehouse`, `Order`/`OrderLine`, `OrderManager`, акции,
-`DeliveryProxy`, `ShopFacade`, `ShopMediator`, Command и Chain of Responsibility.
-Все прежние тесты №1–3 скопированы и продолжают проходить.
+Работа развивает проект лабораторных №1–3: сохранены `Product` с иерархией видов,
+`Price`/`Quantity`/`Weight`, `Warehouse`, `Order`/`OrderLine`, `OrderManager`,
+акции, `DeliveryProxy`, `ShopFacade`, `ShopMediator`, Command и Chain of
+Responsibility. Все прежние тесты №1–3 продолжают проходить.
 
 ## Запуск и проверка
 
@@ -16,288 +16,134 @@
 
 ```powershell
 python --version
-python -X utf8 -m shop.save_demo
+python -X utf8 -m shop.logging_demo
+python -X utf8 -m shop.cli
 python -X utf8 -m shop.main
 python -X utf8 -m shop.lab1_demo
 python -X utf8 -m shop.lab2_demo
 python -X utf8 -m shop.integration_demo
-python -X utf8 -m shop.cli
 python -X utf8 -m unittest discover -s tests -v
 ```
 
-`-X utf8` удобно использовать в Windows, чтобы русский текст корректно выводился
-при перенаправлении. В интерактивном режиме `exit` или `quit` завершает цикл.
-
-Ожидаемый результат проверки: `Ran 26 tests ... OK` (17 прежних тестов №1–3 и
-9 новых тестов №4). Демонстрация `shop.save_demo` выполняет пять сценариев и
-завершается сообщением `Все пять сценариев лабораторной №4 завершены.`
+Ожидаемый результат тестов: `Ran 27 tests ... OK` (17 тестов №1–3 и 10 тестов
+подсистемы логирования). Демонстрация `shop.logging_demo` выполняет четыре
+сценария и завершается сообщением
+`Все четыре сценария лабораторной №4 завершены.`
 
 ## Что реализовано
 
-- Полное сохранение и восстановление состояния магазина через `ShopMemento`.
-- Команды `save <filename>` и `load <filename>`, доступные в любой момент.
-- Текстовый формат `SHOP_SAVE_V1`: сигнатура, версия, SHA-256, JSON в UTF-8.
-- Проверка сигнатуры, версии, структуры, контрольной суммы и типов DTO.
-- Атомарная замена состояния: новое состояние полностью строится до замены
-  рабочего, поэтому ошибка загрузки не оставляет частично загруженный магазин.
-- Гарантированное закрытие файлов через `with open(..., encoding="utf-8")`.
-- Логирование операций сохранения и загрузки через `LoggingProxy` с источниками
-  `SAVE` и `LOAD`; вложенные прокси не дублируют одно событие, а
-  `JsonFormatter`/`CsvFormatter` экранируют разделители и переводы строк.
+- `LogEvent` с полями `timestamp`, `level`, `source`, `message` и статическим
+  методом `get_current_timestamp()`.
+- Интерфейсы `ILogger` и `ILogFormatter` на базе `abc.ABC`/`@abstractmethod`.
+- Приёмники:
+  - `ConsoleLogger` — вывод в стандартный поток;
+  - `FileLogger` — запись в файл с заданным именем;
+  - `NullLogger` — пустая реализация для отключения логирования.
+- Форматтеры-адаптеры:
+  - `TextFormatter`: `[2025-04-07 14:23:01] [INFO] [USER] сообщение`;
+  - `JsonFormatter`: JSON через `json.dumps`, поэтому кавычки, обратные слэши и
+    переводы строк в `source`/`message` корректно экранируются;
+  - `CsvFormatter`: `timestamp;level;source;message`, символы `;`, `\r`, `\n`
+    заменяются пробелами, строка всегда содержит ровно четыре поля.
+- Фабрика `create_formatter("text" | "json" | "csv")` и `FormatterFactory`.
+- `LoggingProxy` — реализует `ILogger`, хранит текущий логгер и форматтер,
+  переключает их методами `set_logger`, `set_formatter`,
+  `set_logger_from_string`, `set_formatter_from_string`.
+- Команды цепочки обязанностей `set_logger <console|file <filename>|null>` и
+  `set_format <text|json|csv>`.
+- Логируются все пять требуемых категорий с источниками:
+  - `USER` — команды пользователя;
+  - `ORDER` — создание заказов и смена статусов;
+  - `PRICE` — изменение цены со старой и новой ценой;
+  - `ERROR` — ошибки в `ErrorHandler.report_error`;
+  - `WAREHOUSE` — приём, удаление, перемещение, резерв, списание и изменение
+    остатка.
 - Единое строковое представление `__str__` у `Product`, `Order` и `Warehouse`;
-  `LoggingProxy` использует его при записи объектов в журнал.
-- Восстановление связей: `OrderManager` заново подписывается на каждый заказ,
-  `DeliveryProxy` создаётся заново без сериализации кеша и журнала событий.
-
-## Сохраняемые категории
-
-| Категория | Что сохраняется | DTO |
-| --- | --- | --- |
-| Каталог товаров | ID, название, категория, вид, цена в копейках, масса в граммах, производитель, базовые характеристики | `ProductData` |
-| Складские остатки | Склад, товар, физический остаток, активный резерв; лимиты складов | `WarehouseStockData` |
-| Заказы | ID, клиент, строки с ценой и массой на момент заказа, статус, регион, дата, доставка, применённые акции, оплата, признак резерва | `OrderData`, `OrderItemData`, `CalculationData` |
-| Активные акции | Ключ, тип, процент/cashback, признак активности, срок, название подарка | `DiscountData` |
-| Настройки магазина | Лимит активных заказов, лимит склада, доставка по умолчанию, регион, НДС, способы доставки | `ShopSettingsData`, `DeliveryData` |
-| Клиенты | Отдельного списка пользователей нет; клиент и история его заказов восстанавливаются из заказов | `OrderData.customer` |
-
-Сохраняются прежние ID товаров и заказов, денежные единицы (копейки), масса
-(граммы), количество (штуки), расположение товара на складе, резервы, цены строк
-заказа на момент оформления и оплаченный расчёт. Дата заказа добавляется в
-`Order` и сериализуется как ISO-строка UTC.
-
-## Архитектура
-
-```mermaid
-flowchart TB
-    CLI["CLI / CommandChain"] --> SaveH["SaveShopHandler"] --> SaveCmd["SaveShopCommand"]
-    CLI --> LoadH["LoadShopHandler"] --> LoadCmd["LoadShopCommand"]
-    SaveCmd --> System["ShopSystem (наследник ShopFacade)<br/>Originator"]
-    LoadCmd --> System
-    System -->|create_memento| Memento["ShopMemento<br/>неизменяемые DTO"]
-    System -->|restore| Memento
-    System -->|save_shop| SaveProxy["LoggingProxy<br/>источник SAVE"] --> Saver["ShopSaver"]
-    System -->|load_shop| LoadProxy["LoggingProxy<br/>источник LOAD"] --> Loader["ShopLoader"]
-    Saver --> File["Файл SHOP_SAVE_V1"]
-    Loader --> Validator["FileValidator"]
-    Loader --> Memento
-    Loader --> File
-    System --> Mediator["ShopMediator"] --> Model["Warehouse / OrderManager /<br/>Order / DeliveryProxy / DiscountStrategy"]
-```
-
-Соответствие диаграмме из задания:
-
-| Роль | Класс |
-| --- | --- |
-| Originator и ядро магазина | `ShopSystem` (развивает `ShopFacade`; `ShopFacade` также имеет методы снимка) |
-| Снимок полного состояния | `ShopMemento` с DTO `ProductData`, `WarehouseStockData`, `OrderData`, `OrderItemData`, `DiscountData`, `ShopSettingsData` |
-| Сохранение | `ShopSaver.save(system, filename)` |
-| Загрузка | `ShopLoader.load(filename) -> ShopMemento` |
-| Валидация | `FileValidator.validate(filename)`, `validate_signature`, `validate_version`, `validate_structure`, `validate_checksum`, `checksum` |
-| Команды и цепочка | `SaveShopCommand`, `LoadShopCommand`, `SaveShopHandler`, `LoadShopHandler` |
-| Логирование | `LoggingProxy` с источниками `SAVE` и `LOAD` |
-
-## Модули
-
-| Модуль | Ответственность |
-| --- | --- |
-| `shop/memento.py` | Неизменяемые DTO и `ShopMemento` с геттерами |
-| `shop/save_format.py` | Сигнатура, версия, заголовок, разбор файла и SHA-256 |
-| `shop/serialization.py` | Явная сериализация/десериализация DTO с проверкой типов |
-| `shop/snapshot.py` | Захват состояния из `ShopMediator` и сборка нового медиатора из снимка |
-| `shop/file_validator.py` | `FileValidator`, `FileValidationError` |
-| `shop/shop_saver.py` | `ShopSaver`, запись файла через `with open` |
-| `shop/shop_loader.py` | `ShopLoader`, валидация до десериализации, чтение через `with open` |
-| `shop/logging_proxy.py` | `LoggingProxy`, `LogRecord` |
-| `shop/shop_system.py` | `ShopSystem` — Originator с `create_memento`, `restore`, `notify_observers` |
-| `shop/facade.py` | Интеграция `save_shop`, `load_shop`, снимков, наблюдателей и активации скидки |
-| `shop/commands.py`, `shop/handlers.py` | Команды и обработчики `save`, `load`, `activate discount percent` |
-| `shop/save_demo.py` | Пять демонстрационных сценариев |
-
-## Формат файла сохранения
-
-Файл текстовый, кодировка UTF-8, переводы строк `\n`. Пример структуры:
-
-```text
-SHOP_SAVE_V1
-version=1
-algorithm=sha256
-checksum=4adf1aeca1c602b88eda91fae5676c1b997ce3ad00803c4f2d8e655809e6d4f5
----BODY---
-{"active_discounts":[...],"orders_data":[...],"products_data":[...],"shop_settings":{...},"version":1,"warehouse_stock":[...]}
-```
-
-Правила формата:
-
-1. Первая строка — сигнатура `SHOP_SAVE_V1`.
-2. Вторая строка — `version=1` (целое число).
-3. Третья строка — алгоритм `sha256`; используется стандартный `hashlib.sha256`.
-4. Четвёртая строка — контрольная сумма тела в шестнадцатеричном виде.
-5. Пятая строка — разделитель `---BODY---`.
-6. Далее идёт канонический JSON: `ensure_ascii=False`, `sort_keys=True`,
-   разделители без пробелов. SHA-256 вычисляется по UTF-8 байтам именно тела
-   после разделителя; переводы строк тела в сумму не добавляются.
-
-JSON не содержит `pickle`, `eval` или иных небезопасных механизмов. При чтении
-проверяются обязательные ключи, отсутствие дублирующихся ключей, типы полей,
-неотрицательные величины, статусы, ссылки на товары, склады, доставки и
-резервы. Неизвестные поля и неверные типы приводят к `ValueError`.
-
-Порядок проверки при загрузке:
-
-1. `FileValidator.validate_signature` — сигнатура.
-2. `FileValidator.validate_version` — поддерживаемая версия.
-3. `FileValidator.validate_structure` — заголовок, JSON-объект и верхнеуровневые
-   разделы.
-4. `FileValidator.validate_checksum` — SHA-256 тела.
-5. Десериализация DTO с проверкой всех типов и ссылок.
-6. `build_mediator` собирает новые склады, товары, заказы, акции, доставки,
-   менеджер и подписки.
-7. Только после успешной сборки `ShopFacade.restore` заменяет `_mediator` и
-   вызывает `notify_observers`.
-
-Любая ошибка на шагах 1–6 выбрасывает `ValueError`/`FileValidationError` и
-оставляет текущее состояние магазина без изменений.
-
-## Паттерн «Снимок» и независимость данных
-
-- `ShopMemento` — `frozen dataclass`, содержащий только кортежи неизменяемых DTO.
-  После создания снимок нельзя изменить через публичные поля.
-- `ShopSystem.create_memento()` обходит каталог и склады, копирует значения в
-  DTO, собирает заказы, акции, настройки и вычисляет контрольную сумму.
-  Последующие изменения цены, остатка, заказов или лимитов не влияют на снимок.
-- `ShopFacade.restore(memento)` не изменяет текущие объекты по частям: сначала
-  полностью создаётся новый `ShopMediator`, затем ссылка на него заменяется
-  одной операцией присваивания.
-- `ShopMemento` не хранит ссылки на живые `Warehouse`, `Order`, `DeliveryProxy`,
-  файловые объекты, логгеры или подписчиков. Подписки восстанавливаются заново:
-  `OrderManager.restore_state()` подписывает менеджер на каждый восстановленный
-  заказ ровно один раз.
-- В тестах отдельно проверяется глубокая копия вложенного словаря:
-  `copy.deepcopy(memento_to_dict(memento))`, изменение имени товара и списка
-  регионов в копии не меняет ни исходный словарь, ни DTO снимка.
-
-`DeliveryProxy` после загрузки создаётся заново для каждого заказа. Его кеш
-тарифов и журнал событий относятся к процессу и не сериализуются; при этом
-ссылка на прежний приёмник событий доставки сохраняется при замене медиатора.
-`LoggingProxy` также хранит журнал только в памяти процесса.
+  сообщения журнала используют именно его.
 
 ## Безопасная работа с файлами
 
-Все файловые операции выполняются контекстным менеджером:
+`FileLogger.log` открывает файл только на время записи:
 
 ```python
-with open(filename, "w", encoding="utf-8", newline="\n") as file_obj:
-    file_obj.write(content)
+with open(self._filename, "a", encoding="utf-8", newline="\n") as file_obj:
+    file_obj.write(text + "\n")
 ```
 
-и аналогично при чтении/валидации с `encoding="utf-8", newline=""`. Файл
-закрывается и при успехе, и при исключении; `__del__` не используется как
-гарантия закрытия. Автотесты после ошибок валидации удаляют файл на Windows,
-что подтверждает отсутствие открытых дескрипторов.
+Контекстный менеджер гарантированно закрывает файл и при успешной записи, и при
+исключении внутри `write`. `__del__` для закрытия не используется. У
+`FileLogger` также есть идемпотентный `close()` и контекстный менеджер
+`__enter__`/`__exit__`.
 
-## Команды
+При смене приёмника `LoggingProxy.set_logger` вызывает `close()` у старого
+логгера до установки нового. Поэтому при переходе с файла на консоль, `null`
+или другой файл прежний `FileLogger` закрывается. `LoggingProxy` форматирует
+событие один раз и передаёт готовую строку текущему логгеру; вложенные прокси
+не создают вторую запись на одно событие.
 
-Цепочка обязанностей №3 расширена обработчиками `SaveShopHandler`,
-`LoadShopHandler` и `DiscountInputHandler`. Синтаксис:
+## Команды магазина
 
-```text
-save <filename>
-load <filename>
-activate discount percent <0..100>
-```
-
-Пример сессии (цены — рубли, масса — граммы; прежняя грамматика №3 сохранена):
-
-```text
-add product smartphone "iPhone 15" 100000 5 200
-create order "Иван" E85fc:1 courier
-save shop1.sav
-load shop1.sav
-show products
-show orders
-show statistics
-show settings
-```
-
-В сценариях из задания использована сокращённая запись без массы и команда
-`change price`: в существующей модели №1–3 масса задаётся явно, а изменение
-цены называется `price <productId> <цена>`. Это допустимая адаптация под
-сохранённый интерфейс проекта; ID товара в примерах заменён на фактический ID,
-выданный фабрикой.
+| Команда | Назначение |
+| --- | --- |
+| `set_logger console` | Включить вывод в консоль |
+| `set_logger file logs.json` | Писать журнал в файл |
+| `set_logger null` | Отключить логирование |
+| `set_format text\|json\|csv` | Переключить формат на лету |
+| `add product <название> <цена> <количество> [масса]` | Добавить товар в компактной форме |
+| `add product <вид> \"<название>\" <цена> <количество> <масса> [склад]` | Полная форма №1–3 |
+| `change price <id\|название> <цена>` / `price <id> <цена>` | Изменить цену |
+| `stock <id> <дельта>` | Изменить остаток |
+| `transfer <id> <main\|reserve>` | Переместить товар |
+| `remove product <id>` | Удалить товар |
+| `create order \"<клиент>\" <id>:<кол-во> ... <courier\|pickup\|postal>` | Полная форма заказа |
+| `create order <id\|номер> [количество]` | Компактная форма заказа |
+| `pay/cancel/ship/deliver order <id>` | Операции с заказом |
+| `show warehouse` / `show products` | Показать склад |
+| `show orders` / `status` | Показать заказы и статистику |
+| `activate discount percent <0..100>` | Активировать процентную акцию |
+| `help`, `exit` | Справка и выход |
 
 ## Демонстрационные сценарии
 
-`python -X utf8 -m shop.save_demo` запускает пять сценариев во временной папке,
-поэтому после запуска в проекте не остаются файлы `.sav`:
+1. Консоль + текст: `set_logger console`, `set_format text`,
+   `add product Smartphone 100 2`, `create order 1`.
+2. Файл + JSON: `set_logger file logs.json`, `set_format json`,
+   `change price Laptop 850`; в файле остаются две JSON-записи с источниками
+   `USER` и `PRICE`.
+3. Ошибка и отключение: `ship order <id>` для неоплаченного заказа пишет
+   `ERROR/ERROR`, затем `set_logger null`, `cancel order <id>` не пишет журнал,
+   после `set_logger console` и `status` логирование возобновляется.
+4. Переключение форматов: `set_format csv`, `show warehouse`,
+   `set_format text`, `show warehouse`.
 
-1. **Сохранение текущего состояния.** Добавляется `iPhone 15`, создаётся заказ
-   «Иван» на 1 шт. с доставкой courier, выполняется `save shop1.sav`.
-2. **Загрузка в новый магазин.** Новый `ShopSystem` загружает `shop1.sav`,
-   выполняет `show products`, `show orders`; проверяются прежние ID, остаток,
-   резерв и состав заказа.
-3. **Повреждённый файл.** В `shop1.sav` изменяется название товара в JSON,
-   команда `load shop1.sav` печатает ошибку несовпадения SHA-256; состояние
-   загруженного магазина остаётся прежним.
-4. **Сохранение во время работы.** `save mid.sav`, затем `price <id> 90000`,
-   затем `load mid.sav`; цена снова равна 100000 руб., работа продолжается без
-   перезапуска.
-5. **Активные скидки.** `activate discount percent 10` активирует `sale10`,
-   создаётся и оплачивается заказ с `--discount sale10`, выполняется
-   `save promo.sav`, `load promo.sav`, `show statistics`; проверяется, что акция
-   остаётся активной, а применённая скидка — в восстановленном заказе.
+## Архитектура модулей
 
-Логи `LoggingProxy` в демонстрации имеют вид:
-
-```text
-[SAVE] save: ok (shop1.sav)
-[LOAD] load: ok (shop1.sav)
-[LOAD] load: error (Ошибка валидации: shop1.sav: контрольная сумма SHA-256 не совпадает)
-```
-
-## Автотесты
-
-Новые тесты находятся в `tests/test_lab4.py`:
-
-- полнота снимка по всем категориям и независимость от изменений магазина;
-- неизменяемость DTO и независимость глубокой копии вложенных контейнеров;
-- сохранение/загрузка всех ID, остатков, резервов, заказов, оплат, скидок и
-  настроек;
-- полная замена текущего состояния при `load`;
-- отказ загрузки при повреждённой сигнатуре, версии, структуре, SHA-256 и типах
-  полей; состояние магазина при этом не меняется;
-- гарантированное закрытие файлов после ошибок;
-- восстановление подписки `OrderManager` на заказ и однократное обновление
-  статистики/возвратов после загрузки;
-- сохранение настроек доставки, региона, НДС, лимитов и активности акций;
-- команды `save`, `load`, `activate discount percent` и ошибки аргументов.
-
-## Совместимость с №1–3
-
-Прежние сценарии и API сохранены. Небольшие расширения модели обратно
-совместимы:
-
-| Изменение | Назначение |
+| Файл | Ответственность |
 | --- | --- |
-| `ProductSpec`/`Product`: необязательные `manufacturer`, `base_characteristics`, возможность передать ID при восстановлении | Сохранение метаданных и точного ID товара |
-| `Order`: `created_at`, свойство `discounts`, `Order.from_state` | Сохранение даты, акций и восстановление заказа без повторных событий |
-| `OrderManager.restore_state`, `set_limit` | Замена истории заказов и однократная подписка на восстановленные заказы |
-| `Warehouse.restore_product` | Восстановление остатка и резерва с прежним ID |
-| `ShopMediator`: настройки, активные акции, `activate_discount`, `set_discount_active` | Хранение и восстановление настроек и скидок |
-| `ShopFacade`: `create_memento`, `restore`, `notify_observers`, `save_shop`, `load_shop` | Интеграция Memento и сохранения в существующий фасад |
-| `LoggingProxy` | Логирование SAVE/LOAD без изменения бизнес-логики |
+| `shop/log_event.py` | `LogEvent`, метка времени ISO |
+| `shop/formatters.py` | `ILogFormatter`, `TextFormatter`, `JsonFormatter`, `CsvFormatter`, фабрика |
+| `shop/loggers.py` | `ILogger`, `ConsoleLogger`, `FileLogger`, `NullLogger` |
+| `shop/logging_proxy.py` | `LoggingProxy` и удобный реэкспорт компонентов логирования |
+| `shop/error_handler.py` | `ErrorHandler.report_error`, источник `ERROR` |
+| `shop/pricing.py` | `PriceManager.change_price`, источник `PRICE` |
+| `shop/warehouse.py` | Операции склада и источник `WAREHOUSE` |
+| `shop/manager.py` | Заказы, статусы и источник `ORDER` |
+| `shop/facade.py` | Интеграция логирования в `ShopFacade` |
+| `shop/handlers.py` | Цепочка разбора команд, включая `set_logger`/`set_format` |
+| `shop/commands.py` | Объекты команд, включая управление логированием |
+| `shop/logging_demo.py` | Четыре демонстрационных сценария |
 
-Прежние команды, формат вывода товаров/заказов/статистики, резервы, оплата,
-отмена, доставка, `DeliveryProxy` и фабрики продолжают работать. Старые тесты
-№1–3 не изменялись и проходят вместе с новыми.
+## Тесты
 
-## Ограничения
+`tests/test_lab4.py` проверяет:
 
-- Отдельный список пользователей не добавлен (в задании он помечен как
-  опциональный): клиенты и их история представлены заказами.
-- Сохраняются встроенные доставки и `FixedDelivery`; произвольный пользовательский
-  класс доставки, не являющийся `FixedDelivery`, сохранить нельзя — будет
-  понятная ошибка `ValueError`.
-- Кеш и журнал `DeliveryProxy`, журнал `LoggingProxy`, подписчики и открытые
-  ресурсы не сериализуются: это процессные объекты, а не состояние предметной
-  области.
-- Асинхронная запись, шифрование и сжатие не требуются условием и не реализованы.
+- структуру `LogEvent` и формат ISO-метки времени;
+- экранирование JSON, замену `;` и переводов строк в CSV, ровно четыре поля;
+- `TextFormatter`, `JsonFormatter`, `CsvFormatter` и `create_formatter`;
+- `ConsoleLogger`, `NullLogger`, `FileLogger` и закрытие файла при исключении;
+- переключение логгеров/форматов и закрытие старого файлового логгера;
+- отсутствие дублирования через вложенные `LoggingProxy`;
+- `ErrorHandler` с уровнем и источником `ERROR`;
+- `__str__` у `Product`, `Order`, `Warehouse` и его использование в логах;
+- наличие всех пяти категорий источников;
+- команды `set_logger`, `set_format` и четыре сценария в компактной форме.

@@ -1,4 +1,4 @@
-"""Facade: единый прикладной вход для сценариев магазина."""
+"""Facade: единый прикладной вход и интеграция логирования магазина."""
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
@@ -11,6 +11,7 @@ from .delivery import (
     default_delivery_strategies,
 )
 from .discounts import Cashback, DiscountStrategy, FreeDelivery, Gift, PercentageDiscount
+from .error_handler import ErrorHandler
 from .factories import (
     BreadFactory,
     JacketFactory,
@@ -20,15 +21,15 @@ from .factories import (
     SmartphoneFactory,
     TShirtFactory,
 )
+from .formatters import TextFormatter
+from .log_event import LogEvent
+from .loggers import ILogger, NullLogger
+from .logging_proxy import LoggingProxy
 from .manager import OrderManager
 from .mediator import ShopMediator
-from .memento import ShopMemento
-from .logging_proxy import LogRecord, LoggingProxy
 from .orders import Order
+from .pricing import PriceManager
 from .products import Product, ProductSpec
-from .shop_loader import ShopLoader
-from .shop_saver import ShopSaver
-from .snapshot import build_mediator, capture_memento
 from .warehouse import Warehouse
 
 
@@ -36,17 +37,17 @@ class ShopFacade:
     def __init__(
         self,
         mediator: ShopMediator,
-        *,
-        log_sink: Callable[[LogRecord], None] | None = None,
+        logger: ILogger | None = None,
     ):
         if not isinstance(mediator, ShopMediator):
             raise TypeError("Нужен ShopMediator")
         self._mediator = mediator
-        self._state_observers: list[Callable[[], None]] = []
-        self._operation_log: list[LogRecord] = []
-        self._external_log_sink = log_sink
-        self._saver = LoggingProxy(ShopSaver(), "SAVE", self._write_log)
-        self._loader = LoggingProxy(ShopLoader(), "LOAD", self._write_log)
+        if logger is None and mediator.logger is not None:
+            logger = mediator.logger
+        self._logger = self._prepare_logger(logger)
+        self._mediator.set_logger(self._logger)
+        self._price_manager = PriceManager(self._logger)
+        self._error_handler = ErrorHandler(self._logger)
         self._factories: dict[str, ProductFactory] = {
             "smartphone": SmartphoneFactory(),
             "laptop": LaptopFactory(),
@@ -56,15 +57,27 @@ class ShopFacade:
             "bread": BreadFactory(),
         }
 
+    @staticmethod
+    def _prepare_logger(logger: ILogger | None) -> LoggingProxy:
+        if logger is None:
+            return LoggingProxy(NullLogger(), TextFormatter())
+        if isinstance(logger, LoggingProxy):
+            return logger
+        if isinstance(logger, ILogger):
+            formatter = getattr(logger, "formatter", None) or TextFormatter()
+            return LoggingProxy(logger, formatter)
+        raise TypeError("Логгер должен реализовывать ILogger")
+
     @classmethod
     def default(
         cls,
         event_sink: Callable[[DeliveryEvent], None] | None = None,
-        log_sink: Callable[[LogRecord], None] | None = None,
+        logger: ILogger | None = None,
     ) -> ShopFacade:
+        prepared_logger = cls._prepare_logger(logger)
         warehouses = {
-            "main": Warehouse(20, "main"),
-            "reserve": Warehouse(20, "reserve"),
+            "main": Warehouse(20, "main", logger=prepared_logger),
+            "reserve": Warehouse(20, "reserve", logger=prepared_logger),
         }
         deliveries = default_delivery_strategies()
         discounts: dict[str, DiscountStrategy] = {
@@ -73,8 +86,16 @@ class ShopFacade:
             "free_delivery": FreeDelivery(),
             "gift": Gift(),
         }
-        mediator = ShopMediator(warehouses, OrderManager(), deliveries, discounts, event_sink)
-        return cls(mediator, log_sink=log_sink)
+        manager = OrderManager(logger=prepared_logger)
+        mediator = ShopMediator(
+            warehouses,
+            manager,
+            deliveries,
+            discounts,
+            event_sink,
+            logger=prepared_logger,
+        )
+        return cls(mediator, logger=prepared_logger)
 
     @property
     def mediator(self) -> ShopMediator:
@@ -88,60 +109,52 @@ class ShopFacade:
     def manager(self) -> OrderManager:
         return self._mediator.manager
 
+    @property
+    def logger(self) -> ILogger:
+        return self._logger
+
+    @property
+    def logger_(self) -> ILogger:
+        return self._logger
+
+    @property
+    def price_manager(self) -> PriceManager:
+        return self._price_manager
+
     def execute(self, command: Command) -> str:
         if not isinstance(command, Command):
             raise TypeError("Фасад выполняет только объекты Command")
         return command.execute()
 
-    def create_memento(self) -> ShopMemento:
-        """Originator: собирает полное независимое состояние магазина."""
-        return capture_memento(self._mediator)
+    def process_input(self, raw: str, chain=None) -> str:
+        """Точка входа пользовательского ввода с логированием действий USER."""
+        if chain is None:
+            from .handlers import CommandChain
 
-    def restore(self, memento: ShopMemento) -> None:
-        """Сначала полностью строит новое состояние, затем заменяет рабочее."""
-        if not isinstance(memento, ShopMemento):
-            raise TypeError("Восстанавливать можно только ShopMemento")
-        new_mediator = build_mediator(
-            memento,
-            delivery_event_sink=self._mediator.delivery_event_sink,
+            chain = CommandChain()
+        return chain.execute(raw, self)
+
+    def log_user_action(self, raw: str) -> None:
+        self._logger.log(
+            LogEvent(level="INFO", source="USER", message=raw.strip())
         )
-        self._mediator = new_mediator
-        self.notify_observers()
 
-    def notify_observers(self) -> None:
-        """Уведомляет подписчиков о восстановлении состояния один раз."""
-        for observer in tuple(self._state_observers):
-            try:
-                observer()
-            except Exception:
-                continue
+    def report_error(self, error: Exception | str, context: str = "") -> str:
+        return self._error_handler.report_error(error, context)
 
-    def subscribe_state_observer(self, observer: Callable[[], None]) -> None:
-        if not callable(observer):
-            raise TypeError("Подписчик должен быть вызываемым")
-        if observer not in self._state_observers:
-            self._state_observers.append(observer)
+    def set_logger(
+        self,
+        logger_type: str,
+        filename: str | None = None,
+    ) -> None:
+        if not isinstance(self._logger, LoggingProxy):
+            raise TypeError("Переключение логгера требует LoggingProxy")
+        self._logger.set_logger_from_string(logger_type, filename)
 
-    def unsubscribe_state_observer(self, observer: Callable[[], None]) -> None:
-        if observer in self._state_observers:
-            self._state_observers.remove(observer)
-
-    def save_shop(self, filename: str) -> None:
-        self._saver.save(self, filename)
-
-    def load_shop(self, filename: str) -> ShopMemento:
-        memento = self._loader.load(filename)
-        self.restore(memento)
-        return memento
-
-    @property
-    def operation_log(self) -> tuple[LogRecord, ...]:
-        return tuple(self._operation_log)
-
-    def _write_log(self, record: LogRecord) -> None:
-        self._operation_log.append(record)
-        if self._external_log_sink is not None:
-            self._external_log_sink(record)
+    def set_format(self, formatter_type: str) -> None:
+        if not isinstance(self._logger, LoggingProxy):
+            raise TypeError("Переключение формата требует LoggingProxy")
+        self._logger.set_formatter_from_string(formatter_type)
 
     def activate_percentage_discount(self, percent: int) -> str:
         if type(percent) is not int:
@@ -190,31 +203,35 @@ class ShopFacade:
         warehouse.add(product)
         return product
 
-    def change_price(self, product_id: str, price: Price):
-        warehouse, _ = self._find_product(product_id)
-        warehouse.change_price(product_id, price)
+    def change_price(self, product_ref: str, price: Price):
+        warehouse, product = self._find_product(product_ref)
+        self._price_manager.change_price(warehouse, product.product_id, price)
 
-    def adjust_quantity(self, product_id: str, delta: int) -> Product:
-        warehouse, _ = self._find_product(product_id)
-        warehouse.adjust_quantity(product_id, delta)
-        product = warehouse.find(product_id)
-        assert product is not None
-        return product
+    def adjust_quantity(self, product_ref: str, delta: int) -> Product:
+        warehouse, product = self._find_product(product_ref)
+        warehouse.adjust_quantity(product.product_id, delta)
+        updated = warehouse.find(product.product_id)
+        assert updated is not None
+        return updated
 
-    def transfer_product(self, product_id: str, destination: str):
-        source, _ = self._find_product(product_id)
+    def transfer_product(self, product_ref: str, destination: str):
+        source, product = self._find_product(product_ref)
         target = self._get_warehouse(destination)
         if source is target:
             raise ValueError("Товар уже находится на выбранном складе")
-        source.transfer_product(product_id, target)
+        source.transfer_product(product.product_id, target)
 
-    def remove_product(self, product_id: str) -> Product:
-        warehouse, _ = self._find_product(product_id)
-        return warehouse.remove(product_id)
+    def remove_product(self, product_ref: str) -> Product:
+        warehouse, product = self._find_product(product_ref)
+        return warehouse.remove(product.product_id)
 
-    def available_quantity(self, product_id: str) -> Quantity:
-        warehouse, _ = self._find_product(product_id)
-        return warehouse.available_quantity(product_id)
+    def available_quantity(self, product_ref: str) -> Quantity:
+        warehouse, product = self._find_product(product_ref)
+        return warehouse.available_quantity(product.product_id)
+
+    def resolve_product_id(self, product_ref: str) -> str:
+        _, product = self._find_product(product_ref)
+        return product.product_id
 
     def create_order(
         self,
@@ -224,8 +241,12 @@ class ShopFacade:
         region: str = "Санкт-Петербург",
         discounts: Iterable[str] = (),
     ) -> Order:
+        normalized = tuple(
+            (self.resolve_product_id(product_id), quantity)
+            for product_id, quantity in items
+        )
         return self._mediator.create_order(
-            client_id, items, delivery_name, region=region, discount_names=discounts
+            client_id, normalized, delivery_name, region=region, discount_names=discounts
         )
 
     def pay_order(self, order_id: str) -> Order:
@@ -240,6 +261,14 @@ class ShopFacade:
     def deliver_order(self, order_id: str) -> Order:
         return self._mediator.deliver_order(order_id)
 
+    def show_warehouse(self) -> str:
+        warehouses = tuple(self.warehouses.values())
+        for warehouse in warehouses:
+            self._logger.log(
+                LogEvent(level="INFO", source="WAREHOUSE", message=str(warehouse))
+            )
+        return "\n".join(str(warehouse) for warehouse in warehouses)
+
     def format_products(self) -> str:
         blocks: list[str] = []
         for name, warehouse in self.warehouses.items():
@@ -248,9 +277,8 @@ class ShopFacade:
                 lines.append("  пусто")
             for product in warehouse:
                 lines.append(
-                    f"  {product.product_id} | {product.name} | {product.kind} | "
-                    f"{product.price} | остаток {product.quantity.units} шт. | "
-                    f"доступно {warehouse.available_quantity(product.product_id).units} шт. | "
+                    f"  {product} | доступно "
+                    f"{warehouse.available_quantity(product.product_id).units} шт. | "
                     f"резерв {warehouse.reserved_quantity(product.product_id).units} шт."
                 )
             blocks.append("\n".join(lines))
@@ -263,10 +291,7 @@ class ShopFacade:
         return "\n".join(self.format_order(order) for order in orders)
 
     def format_order(self, order: Order) -> str:
-        lines = [
-            f"Заказ {order.order_id}: клиент {order.client_id}, статус {order.status.value}, "
-            f"регион {order.region}, резерв {'активен' if order.reservation_active else 'снят'}."
-        ]
+        lines = [str(order)]
         for line in order.lines:
             lines.append(
                 f"  {line.product_id} {line.name}: {line.quantity.units} шт. × "
@@ -316,34 +341,55 @@ class ShopFacade:
             raise KeyError(f"Неизвестный склад {name!r}")
         return warehouse
 
-    def _find_product(self, product_id: str) -> tuple[Warehouse, Product]:
-        location = self._mediator.find_product_location(product_id)
-        if location is None:
-            raise KeyError(f"Товар с ID {product_id!r} не найден")
-        _, warehouse = location
-        product = warehouse.find(product_id)
-        assert product is not None
-        return warehouse, product
+    def _find_product(self, product_ref: str) -> tuple[Warehouse, Product]:
+        if not isinstance(product_ref, str) or not product_ref.strip():
+            raise KeyError("Ссылка на товар должна быть непустой строкой")
+        key = product_ref.strip()
+        location = self._mediator.find_product_location(key)
+        if location is not None:
+            _, warehouse = location
+            product = warehouse.find(key)
+            assert product is not None
+            return warehouse, product
+        for warehouse in self._mediator.warehouses.values():
+            for product in warehouse:
+                if product.name.casefold() == key.casefold():
+                    return warehouse, product
+        if key.isdigit():
+            products = [
+                (warehouse, product)
+                for warehouse in self._mediator.warehouses.values()
+                for product in warehouse
+            ]
+            index = int(key) - 1
+            if 0 <= index < len(products):
+                return products[index]
+        raise KeyError(f"Товар {product_ref!r} не найден ни по ID, ни по названию")
 
 
 HELP_TEXT = """Команды магазина (деньги — рубли с копейками, масса — граммы):
+  set_logger console | null | file <filename>
+  set_format text | json | csv
   add product <smartphone|laptop|tshirt|jacket|milk|bread> "<название>" <цена_руб> <количество> <масса_г> [склад]
+  add product <название> <цена_руб> <количество> [масса_г]
+  change price <productId|название> <цена_руб>
   price <productId> <цена_руб>
   stock <productId> <целая_дельта>
   transfer <productId> <main|reserve>
   remove product <productId>
   create order "<клиент>" <productId>:<количество> [<productId>:<количество> ...] <courier|pickup|postal>
       [--region "<регион>"] [--discount <sale10|cashback5|free_delivery|gift>]
+  create order <productId|номер> [количество]
   pay order <orderId>
   cancel order <orderId>
   ship order <orderId>
   deliver order <orderId>
+  status
+  show warehouse
   show products
   show orders
   show statistics
   show settings
-  save <filename>
-  load <filename>
   activate discount percent <0..100>
   help
   exit
